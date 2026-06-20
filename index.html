@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Panel de Telemetría - Histórico Horno Industrial | Maestría UTC</title>
+    <link rel="stylesheet" href="slides.css">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        /* Todos los estilos han sido migrados y mejorados en slides.css */
+    </style>
+</head>
+
+<body>
+
+    <div class="dashboard-container">
+
+        <!-- Top Bar -->
+        <div class="db-header">
+            <div>
+                <a href="dia3.html" class="logo-badge"
+                    style="text-decoration: none; display: inline-block; margin-bottom: 5px;">&larr; Diapositivas Día
+                    3</a>
+                <h1 style="font-family: var(--font-title); font-size: 1.8rem; font-weight: 700; margin: 0;">Panel de
+                    Monitoreo - Histórico Horno</h1>
+            </div>
+            <span class="logo-badge">UTC Maestría</span>
+        </div>
+
+        <!-- URL Config Section -->
+        <div class="config-card">
+            <div class="input-group">
+                <label for="db-url">URL del Proyecto Firebase Database</label>
+                <input type="text" id="db-url"
+                    placeholder="https://node-red-conexion-default-rtdb.firebaseio.com/temperatura">
+            </div>
+            <div class="action-group" style="align-self: flex-end;">
+                <button class="btn btn-primary" id="btn-sync" onclick="toggleSync()">
+                    <span id="sync-icon">🔄</span> <span id="sync-text">Sincronizar</span>
+                </button>
+                <div class="status-badge disconnected" id="conn-status"
+                    style="height: 38px; display: inline-flex; align-items: center;">Desconectado</div>
+            </div>
+        </div>
+
+        <!-- KPIs Row -->
+        <div class="kpi-grid">
+            <!-- KPI 1: Temperatura -->
+            <div class="kpi-card" style="border-color: rgba(0,240,255,0.15);">
+                <div class="kpi-title">Temperatura del Horno</div>
+                <div class="kpi-value glowing-cyan" id="kpi-temp">--.- °C</div>
+                <div class="kpi-trend" id="kpi-temp-trend">Sin conexión de datos</div>
+            </div>
+
+            <!-- KPI 2: Estado Horno -->
+            <div class="kpi-card" style="border-color: rgba(255,159,28,0.15);">
+                <div class="kpi-title">Estado Operacional</div>
+                <div class="kpi-value glowing-amber" id="kpi-status" style="font-size: 1.8rem;">INACTIVO</div>
+                <div class="kpi-trend" id="kpi-status-desc">Inicie la sincronización</div>
+            </div>
+
+            <!-- KPI 3: Registros -->
+            <div class="kpi-card" style="border-color: rgba(189,0,255,0.15);">
+                <div class="kpi-title">Registros Totales</div>
+                <div class="kpi-value glowing-purple" id="kpi-count">0</div>
+                <div class="kpi-trend" id="kpi-count-desc">Datos acumulados en Cloud</div>
+            </div>
+        </div>
+
+        <!-- Layout Grid -->
+        <div class="dashboard-layout">
+            <!-- Left: Line Chart -->
+            <div class="chart-container">
+                <h3
+                    style="font-family: var(--font-title); font-size: 1.1rem; margin-bottom: 15px; color: var(--accent-cyan);">
+                    Historial de Series Temporales (Temperatura)</h3>
+                <div style="position: relative; width: 100%; height: 320px;">
+                    <canvas id="tempChart"></canvas>
+                </div>
+            </div>
+
+            <!-- Right: Data Table -->
+            <div class="table-container">
+                <h3>Últimas Lecturas</h3>
+                <table class="data-table" id="readings-table">
+                    <thead>
+                        <tr>
+                            <th>Hora</th>
+                            <th>Temp</th>
+                            <th>Estado</th>
+                        </tr>
+                    </thead>
+                    <tbody id="readings-list">
+                        <tr>
+                            <td colspan="3" style="text-align: center; color: var(--text-muted); padding: 30px 0;">No
+                                hay datos sincronizados</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Clear database / Admin Panel -->
+        <div class="footer-actions">
+            <button class="btn btn-danger" onclick="confirmResetDatabase()">
+                🗑️ Borrar Historial de Firebase
+            </button>
+        </div>
+
+    </div>
+
+    <script>
+        let syncIntervalId = null;
+        let tempChart = null;
+
+        // Load URL from localstorage if exists
+        document.addEventListener('DOMContentLoaded', () => {
+            const storedUrl = localStorage.getItem('firebase_db_url');
+            if (storedUrl) {
+                document.getElementById('db-url').value = storedUrl;
+            }
+            initChart();
+        });
+
+        function initChart() {
+            const ctx = document.getElementById('tempChart').getContext('2d');
+            tempChart = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels: [],
+                    datasets: [{
+                        label: 'Temperatura (°C)',
+                        data: [],
+                        borderColor: '#00f0ff',
+                        borderWidth: 2.5,
+                        backgroundColor: (context) => {
+                            const chart = context.chart;
+                            const { ctx, chartArea } = chart;
+                            if (!chartArea) return null;
+                            const gradient = ctx.createLinearGradient(0, chartArea.top, 0, chartArea.bottom);
+                            gradient.addColorStop(0, 'rgba(0, 240, 255, 0.25)');
+                            gradient.addColorStop(1, 'rgba(189, 0, 255, 0.01)');
+                            return gradient;
+                        },
+                        fill: true,
+                        tension: 0.4,
+                        pointBackgroundColor: '#00f0ff',
+                        pointBorderColor: '#0a0e17',
+                        pointHoverBackgroundColor: '#bd00ff',
+                        pointHoverBorderColor: '#fff',
+                        pointRadius: 3.5,
+                        pointHoverRadius: 6
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: {
+                        legend: { display: false },
+                        tooltip: {
+                            backgroundColor: '#121826',
+                            titleColor: '#fff',
+                            bodyColor: '#cbd5e1',
+                            borderColor: 'rgba(0, 240, 255, 0.2)',
+                            borderWidth: 1
+                        }
+                    },
+                    scales: {
+                        x: {
+                            grid: { color: 'rgba(255, 255, 255, 0.04)' },
+                            ticks: { color: '#64748b', font: { family: 'Inter', size: 10 } }
+                        },
+                        y: {
+                            grid: { color: 'rgba(255, 255, 255, 0.04)' },
+                            ticks: { color: '#64748b', font: { family: 'Inter' } },
+                            suggestedMin: 80,
+                            suggestedMax: 190
+                        }
+                    }
+                }
+            });
+        }
+
+        function toggleSync() {
+            const urlInput = document.getElementById('db-url').value.trim();
+            if (!urlInput) {
+                alert("Por favor, introduce la URL de tu Firebase Realtime Database.");
+                return;
+            }
+
+            // Format URL
+            let formattedUrl = urlInput;
+            if (!formattedUrl.startsWith('http://') && !formattedUrl.startsWith('https://')) {
+                formattedUrl = 'https://' + formattedUrl;
+            }
+            if (!formattedUrl.endsWith('/')) {
+                formattedUrl += '/';
+            }
+
+            // Save to localstorage
+            localStorage.setItem('firebase_db_url', urlInput);
+
+            const connStatus = document.getElementById('conn-status');
+            const syncText = document.getElementById('sync-text');
+            const syncIcon = document.getElementById('sync-icon');
+
+            if (syncIntervalId) {
+                // Stop Sync
+                clearInterval(syncIntervalId);
+                syncIntervalId = null;
+
+                connStatus.className = "status-badge disconnected";
+                connStatus.textContent = "Desconectado";
+                syncText.textContent = "Sincronizar";
+                syncIcon.textContent = "🔄";
+            } else {
+                // Start Sync
+                connStatus.className = "status-badge connected";
+                connStatus.textContent = "Sincronizando";
+                syncText.textContent = "Pausar";
+                syncIcon.textContent = "⏸";
+
+                // Query instantly then set interval
+                fetchData(formattedUrl);
+                syncIntervalId = setInterval(() => fetchData(formattedUrl), 3000);
+            }
+        }
+
+        function fetchData(baseUrl) {
+            const endpoint = baseUrl + "temperatura.json";
+
+            fetch(endpoint)
+                .then(response => {
+                    if (!response.ok) throw new Error("Error HTTP: " + response.status);
+                    return response.json();
+                })
+                .then(data => {
+                    document.getElementById('conn-status').className = "status-badge connected";
+                    document.getElementById('conn-status').textContent = "Sincronizando";
+
+                    processTelemetryData(data);
+                })
+                .catch(err => {
+                    console.error(err);
+                    document.getElementById('conn-status').className = "status-badge error";
+                    document.getElementById('conn-status').textContent = "Error de Enlace";
+
+                    // Stop Sync to avoid repeated alert noise
+                    clearInterval(syncIntervalId);
+                    syncIntervalId = null;
+                    document.getElementById('sync-text').textContent = "Sincronizar";
+                    document.getElementById('sync-icon').textContent = "🔄";
+
+                    alert("No se pudo conectar a Firebase. Verifica:\n1. Que la URL sea correcta.\n2. Que las Reglas de Firebase tengan '.read': true.\n3. Que tengas conexión a internet.");
+                });
+        }
+
+        function processTelemetryData(data) {
+            let readings = [];
+
+            if (data && typeof data === 'object') {
+                if ('temperatura' in data) {
+                    // It was saved using PUT (single record)
+                    readings = [data];
+                } else {
+                    // It was saved using POST (multiple push-key records)
+                    readings = Object.keys(data).map(key => {
+                        const item = data[key];
+                        return {
+                            timestamp: item.timestamp || Date.now(),
+                            temperatura: parseFloat(item.temperatura) || 0,
+                            estado_horno: item.estado_horno || "NORMAL"
+                        };
+                    });
+                }
+            }
+
+            // Filter invalid items and sort cronologically
+            readings = readings.filter(r => r && typeof r.temperatura === 'number' && !isNaN(r.temperatura));
+            readings.sort((a, b) => a.timestamp - b.timestamp);
+
+            // Update KPIs based on the latest reading
+            const kpiTemp = document.getElementById('kpi-temp');
+            const kpiStatus = document.getElementById('kpi-status');
+            const kpiCount = document.getElementById('kpi-count');
+            const kpiTempTrend = document.getElementById('kpi-temp-trend');
+            const kpiStatusDesc = document.getElementById('kpi-status-desc');
+
+            kpiCount.textContent = readings.length;
+
+            if (readings.length > 0) {
+                const latest = readings[readings.length - 1];
+                kpiTemp.textContent = latest.temperatura.toFixed(1) + " °C";
+                kpiStatus.textContent = latest.estado_horno;
+
+                // Handle Overheat Visual Alerts
+                if (latest.estado_horno === 'OVERHEAT') {
+                    kpiTemp.className = "kpi-value overheat-pulse";
+                    kpiStatus.className = "kpi-value overheat-pulse";
+                    kpiStatus.style.textShadow = "0 0 10px rgba(255, 50, 50, 0.4)";
+                    kpiStatusDesc.innerHTML = "🔴 ¡Reducir RPM del simulador!";
+                } else {
+                    kpiTemp.className = "kpi-value glowing-cyan";
+                    kpiStatus.className = "kpi-value glowing-cyan";
+                    kpiStatus.style.textShadow = "";
+                    kpiStatusDesc.textContent = "💚 Operación estable y normal";
+                }
+
+                // Handle trend calculation
+                if (readings.length > 1) {
+                    const prev = readings[readings.length - 2];
+                    const diff = latest.temperatura - prev.temperatura;
+                    const timeDiff = Math.round((latest.timestamp - prev.timestamp) / 1000);
+                    if (diff > 0) {
+                        kpiTempTrend.innerHTML = '<span style="color:var(--accent-orange);">▲ +' + diff.toFixed(1) + ' °C</span> (hace ' + timeDiff + 's)';
+                    } else if (diff < 0) {
+                        kpiTempTrend.innerHTML = '<span style="color:var(--accent-cyan);">▼ ' + diff.toFixed(1) + ' °C</span> (hace ' + timeDiff + 's)';
+                    } else {
+                        kpiTempTrend.textContent = "= Estable (hace " + timeDiff + "s)";
+                    }
+                } else {
+                    kpiTempTrend.textContent = "Primer punto registrado";
+                }
+
+                // Update Table (show last 10 records descending)
+                const displayReadings = [...readings].reverse().slice(0, 10);
+                const listBody = document.getElementById('readings-list');
+                listBody.innerHTML = '';
+
+                displayReadings.forEach(item => {
+                    const tr = document.createElement('tr');
+                    const timeString = new Date(item.timestamp).toLocaleTimeString();
+                    const badgeClass = item.estado_horno === 'OVERHEAT' ? 'badge-overheat' : 'badge-normal';
+
+                    tr.innerHTML = '<td>' + timeString + '</td><td style="font-weight:700;">' + item.temperatura.toFixed(2) + ' °C</td><td><span class="' + badgeClass + '">' + item.estado_horno + '</span></td>';
+                    listBody.appendChild(tr);
+                });
+
+                // Update Chart (limit to last 20 readings for better plotting spacing)
+                const plotData = readings.slice(-20);
+                tempChart.data.labels = plotData.map(item => new Date(item.timestamp).toLocaleTimeString());
+                tempChart.data.datasets[0].data = plotData.map(item => item.temperatura);
+
+                // Dynamic Point Colors based on threshold
+                tempChart.data.datasets[0].pointBackgroundColor = plotData.map(item =>
+                    item.estado_horno === 'OVERHEAT' ? '#ff3333' : '#00f0ff'
+                );
+
+                tempChart.update('none'); // Update without full layout recalculation for performance
+            } else {
+                kpiTemp.textContent = "--.- °C";
+                kpiStatus.textContent = "SIN DATOS";
+                kpiTemp.className = "kpi-value glowing-cyan";
+                kpiStatus.className = "kpi-value glowing-cyan";
+                kpiTempTrend.textContent = "A la espera de telemetría";
+                kpiStatusDesc.textContent = "Inicie inyectores en Node-RED";
+
+                const listBody = document.getElementById('readings-list');
+                listBody.innerHTML = `
+          <tr>
+            <td colspan="3" style="text-align: center; color: var(--text-muted); padding: 30px 0;">Base de datos vacía. Sincronice datos desde Node-RED.</td>
+          </tr>
+        `;
+
+                tempChart.data.labels = [];
+                tempChart.data.datasets[0].data = [];
+                tempChart.update();
+            }
+        }
+
+        function confirmResetDatabase() {
+            const urlInput = document.getElementById('db-url').value.trim();
+            if (!urlInput) {
+                alert("Por favor, introduce la URL de tu Firebase.");
+                return;
+            }
+
+            if (confirm("¿Estás seguro de que deseas borrar por completo el historial de telemetría en Firebase?\nEsta acción no se puede deshacer.")) {
+                let formattedUrl = urlInput;
+                if (!formattedUrl.startsWith('http://') && !formattedUrl.startsWith('https://')) {
+                    formattedUrl = 'https://' + formattedUrl;
+                }
+                if (!formattedUrl.endsWith('/')) {
+                    formattedUrl += '/';
+                }
+
+                const endpoint = formattedUrl + "temperatura.json";
+
+                fetch(endpoint, {
+                    method: 'DELETE'
+                })
+                    .then(response => {
+                        if (!response.ok) throw new Error("Fallo en borrar: " + response.status);
+                        alert("Historial de telemetría eliminado con éxito de Firebase Cloud.");
+
+                        // Clear chart and tables locally
+                        processTelemetryData(null);
+                    })
+                    .catch(err => {
+                        console.error(err);
+                        alert("Error al borrar el historial de Firebase. Verifica tu conexión e inténtalo de nuevo.");
+                    });
+            }
+        }
+    </script>
+</body>
+
+</html>
